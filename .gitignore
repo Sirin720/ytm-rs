@@ -12,3 +12,15 @@ server/node_modules/
 target-bisect/
 result
 /.wrangler/
+
+# muOS local cross-compile artifacts
+/sysroot/
+/.cargo/
+/target/
+*.muxapp
+
+# muOS local cross-compile artifacts
+/sysroot/
+/.cargo/
+/target/
+*.muxapp

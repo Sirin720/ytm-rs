@@ -520,7 +520,9 @@ const APPEARANCE: (&str, &str) = ("org.freedesktop.appearance", "color-scheme");
 /// window draws nothing otherwise). Waits a moment for the first answer, so the first
 /// frame already has the desktop's style.
 #[cfg(target_os = "linux")]
-pub fn follow_system_scheme(wake: impl Fn() + Copy + Send + 'static) {
+pub fn follow_system_scheme(_wake: impl Fn() + Copy + Send + 'static) {}
+#[cfg(any())]
+pub fn follow_system_scheme_disabled(wake: impl Fn() + Copy + Send + 'static) {
     use dbus::arg::{RefArg, Variant};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -592,7 +594,8 @@ fn scheme(color_scheme: Option<u64>, gnome: bool) -> u8 {
 /// `org.freedesktop.appearance` `color-scheme`. Older portals have only `Read`, which
 /// wraps the value in a second variant.
 #[cfg(target_os = "linux")]
-fn portal_color_scheme(portal: &dbus::blocking::Proxy<&dbus::blocking::Connection>) -> Option<u64> {
+#[cfg(any())]
+fn portal_color_scheme(portal: &()) -> Option<u64> {
     use dbus::arg::{RefArg, Variant};
     let (v,): (Variant<Box<dyn RefArg>>,) = portal.method_call(SETTINGS, "ReadOne", APPEARANCE).or_else(|_| portal.method_call(SETTINGS, "Read", APPEARANCE)).ok()?;
     variant_number(&v)
@@ -600,7 +603,8 @@ fn portal_color_scheme(portal: &dbus::blocking::Proxy<&dbus::blocking::Connectio
 
 /// The number in a variant, however many variants deep.
 #[cfg(target_os = "linux")]
-fn variant_number(a: &dyn dbus::arg::RefArg) -> Option<u64> {
+#[cfg(any())]
+fn variant_number(a: &()) -> Option<u64> {
     a.as_u64().or_else(|| a.as_iter()?.next().and_then(variant_number))
 }
 

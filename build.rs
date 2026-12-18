@@ -115,4 +115,11 @@ fn locales() {
     }
     out += "]\n";
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("locales.rs"), out).unwrap();
+
+    // MUOS_COMPAT
+    println!("cargo:rustc-link-arg-bins={}/sysroot/lib/muos_compat.o", std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    println!("cargo:rustc-link-arg-bins=-Wl,--wrap=atan2f");
+    println!("cargo:rustc-link-arg-bins=-Wl,--wrap=log10f");
+    println!("cargo:rustc-link-arg-bins=-Wl,--wrap=pidfd_spawnp");
+    println!("cargo:rustc-link-arg-bins=-Wl,--wrap=pidfd_getpid");
 }

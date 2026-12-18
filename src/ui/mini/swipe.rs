@@ -215,12 +215,7 @@ fn work_area(ctx: &egui::Context, frame: &eframe::Frame) -> Option<Rect> {
 
 #[cfg(not(target_os = "macos"))]
 fn work_area(ctx: &egui::Context, frame: &eframe::Frame) -> Option<Rect> {
-    let area = crate::fullscreen::work_area().or_else(|| {
-        let monitor = frame.winit_window()?.current_monitor()?;
-        let pos = monitor.position();
-        let size = monitor.size();
-        Some(Rect::from_min_size(egui::pos2(pos.x as f32, pos.y as f32), vec2(size.width as f32, size.height as f32)))
-    })?;
+    let area = crate::fullscreen::work_area()?;
     Some(area / ctx.pixels_per_point())
 }
 

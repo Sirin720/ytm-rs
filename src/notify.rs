@@ -215,7 +215,7 @@ mod os {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any())]
 mod os {
     use std::time::Duration;
 
@@ -321,4 +321,11 @@ mod tests {
         let got: Vec<String> = rx.try_iter().map(|s| s.title).collect();
         assert_eq!(got, ["new"]);
     }
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    #[derive(Default)]
+    pub struct Os;
+    impl Os { pub fn show(&mut self, _: &super::Song) -> Result<(), &'static str> { Ok(()) } }
 }

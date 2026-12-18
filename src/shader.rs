@@ -294,24 +294,9 @@ struct Gl {
 const UNIFORMS: [&str; 13] = ["u_a", "u_b", "u_blend", "u_time", "u_intensity", "u_scale", "u_saturation", "u_dim", "u_resolution", "u_contrast", "u_dither", "u_rotate", "u_alpha"];
 
 /// The wgpu side, kept in egui-wgpu's callback resources.
-struct Wgpu {
-    pipeline: wgpu::RenderPipeline,
-    indices: wgpu::Buffer,
-    tex: [wgpu::Texture; 2],
-    /// One for each time the background is drawn in a frame (the page, now playing's layer
-    /// and canvas, the sidebar's tint, the bar's cover): every draw's uniforms are written
-    /// before any of them is painted, so each needs a buffer of its own.
-    draws: Vec<WgpuDraw>,
-    /// The next of `draws` to hand out, round and round.
-    next: usize,
-    cur: usize,
-}
+struct Wgpu;
 
-struct WgpuDraw {
-    uniforms: wgpu::Buffer,
-    /// Bind group `i` samples `tex[i]` as the current art and the other as the previous.
-    groups: [wgpu::BindGroup; 2],
-}
+struct WgpuDraw;
 
 /// More than the background is ever drawn in one frame.
 const WGPU_DRAWS: usize = 8;
@@ -327,107 +312,7 @@ pub struct Background {
 }
 
 impl Background {
-    pub fn new_wgpu(rs: &eframe::egui_wgpu::RenderState) -> Self {
-        let device = &rs.device;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("background"), source: wgpu::ShaderSource::Wgsl(WGSL.replace("GRID_SIZE", &GRID.to_string()).into()) });
-        let texture = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                multisampled: false,
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("background"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                    count: None,
-                },
-                texture(1),
-                texture(2),
-                wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("background"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("background"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState { format: rs.target_format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
-                compilation_options: Default::default(),
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        use wgpu::util::DeviceExt as _;
-        let index_bytes = grid_index_bytes();
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("background warp grid indices"),
-            contents: &index_bytes,
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        let tex = [0, 1].map(|_| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("background art"),
-                size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("background"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let views = tex.each_ref().map(|t| t.create_view(&Default::default()));
-        let draws = (0..WGPU_DRAWS)
-            .map(|_| {
-                let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("background uniforms"),
-                    size: 48,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let groups = [0, 1].map(|i| {
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("background"),
-                        layout: &layout,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[i]) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[i ^ 1]) },
-                            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&sampler) },
-                        ],
-                    })
-                });
-                WgpuDraw { uniforms, groups }
-            })
-            .collect();
-        // Both slots start with the idle backdrop.
-        let idle = crate::art::idle();
-        for t in &tex {
-            upload_wgpu(&rs.queue, t, &idle);
-        }
-        rs.renderer.write().callback_resources.insert(Wgpu { pipeline, indices, tex, draws, next: 0, cur: 0 });
-        Self { gl: Default::default(), pending: Default::default(), live: Default::default(), wgpu: true }
-    }
+    pub fn new_wgpu(_rs: &eframe::egui_wgpu::RenderState) -> Self { Self { gl: Default::default(), pending: Default::default(), live: Default::default(), wgpu: false } }
 
     pub fn new(gl: &glow::Context) -> anyhow::Result<Self> {
         let version = eframe::egui_glow::ShaderVersion::get(gl);
@@ -519,10 +404,7 @@ impl Background {
     }
 
     pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, p: Params) {
-        if self.wgpu {
-            painter.add(eframe::egui_wgpu::Callback::new_paint_callback(rect, WgpuPaint { pending: self.pending.clone(), live: self.live.clone(), rect, p, draw: Default::default() }));
-            return;
-        }
+        if self.wgpu { return; }
         let (gl_state, pending, live) = (self.gl.clone(), self.pending.clone(), self.live.clone());
         let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
             let gl = painter.gl();
@@ -588,57 +470,7 @@ struct WgpuPaint {
     draw: std::sync::atomic::AtomicUsize,
 }
 
-impl eframe::egui_wgpu::CallbackTrait for WgpuPaint {
-    fn prepare(
-        &self,
-        _device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        screen: &eframe::egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
-        resources: &mut eframe::egui_wgpu::CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        let Some(s) = resources.get_mut::<Wgpu>() else { return Vec::new() };
-        if let Some(art) = self.pending.lock().unwrap().take() {
-            // New art goes into the other slot; the app animates `blend` 0→1.
-            s.cur ^= 1;
-            upload_wgpu(queue, &s.tex[s.cur], &art);
-        }
-        if let Some(art) = self.live.lock().unwrap().take() {
-            upload_wgpu(queue, &s.tex[s.cur], &art);
-        }
-        let p = &self.p;
-        let px = self.rect.size() * screen.pixels_per_point;
-        let u = [p.blend, p.time, p.intensity, p.scale, p.saturation, p.dim, px.x, px.y, p.contrast, p.dither, p.rotate, p.alpha];
-        let draw = s.next;
-        s.next = (s.next + 1) % s.draws.len();
-        self.draw.store(draw, std::sync::atomic::Ordering::Relaxed);
-        // The 48 bytes on the stack: this runs for every draw of every frame.
-        let mut bytes = [0u8; 48];
-        for (b, f) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(u) {
-            *b = f.to_ne_bytes();
-        }
-        queue.write_buffer(&s.draws[draw].uniforms, 0, &bytes);
-        Vec::new()
-    }
 
-    fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &eframe::egui_wgpu::CallbackResources) {
-        let Some(s) = resources.get::<Wgpu>() else { return };
-        pass.set_pipeline(&s.pipeline);
-        let draw = &s.draws[self.draw.load(std::sync::atomic::Ordering::Relaxed)];
-        pass.set_bind_group(0, &draw.groups[s.cur], &[]);
-        pass.set_index_buffer(s.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..GRID_INDEX_COUNT, 0, 0..1);
-    }
-}
-
-fn upload_wgpu(queue: &wgpu::Queue, tex: &wgpu::Texture, art: &Art) {
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        &art.rgba,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * SIZE), rows_per_image: Some(SIZE) },
-        wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
-    );
-}
 
 /// Into the texture's existing storage. Making it anew for each cover (and each frame of
 /// a music video's picture) has drivers keep the old storage while frames still in flight

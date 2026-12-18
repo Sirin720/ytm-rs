@@ -178,7 +178,7 @@ mod os {
 
 /// The desktop portal's Inhibit, which works on Wayland and in a Flatpak. Without one:
 /// logind's idle lock against sleep, and the screensaver's Inhibit for a video.
-#[cfg(target_os = "linux")]
+#[cfg(any())]
 mod os {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -412,4 +412,11 @@ mod tests {
         // A video closed and opened again just as quickly.
         assert_eq!(applied(&[(Display, 0), (System, SHORT), (Display, SHORT), (Nothing, SHORT)]), [Display, Nothing]);
     }
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    #[derive(Default)]
+    pub struct Hold;
+    impl Hold { pub fn set(&mut self, _: super::Keep) {} }
 }

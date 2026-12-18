@@ -726,10 +726,7 @@ fn window_title(song: Option<(&str, String)>) -> String {
     }
 }
 
-pub(super) fn is_wayland(frame: &eframe::Frame) -> bool {
-    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-    frame.display_handle().is_ok_and(|h| matches!(h.as_raw(), RawDisplayHandle::Wayland(_)))
-}
+pub(super) fn is_wayland(_frame: &eframe::Frame) -> bool { false }
 
 /// `Visible(false)` does nothing on Wayland; minimizing is what's left.
 fn hide_command(wayland: bool) -> egui::ViewportCommand {
