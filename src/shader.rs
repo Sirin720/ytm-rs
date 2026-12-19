@@ -280,6 +280,7 @@ pub struct Params {
 }
 
 struct Gl {
+    gl_gen: u64,
     program: glow::Program,
     vao: glow::VertexArray,
     indices: glow::Buffer,
@@ -307,14 +308,32 @@ pub struct Background {
     pending: Arc<Mutex<Option<Art>>>,
     /// A video's picture, replacing the current art with no crossfade.
     live: Arc<Mutex<Option<Art>>>,
+    last_arts: Arc<Mutex<[Option<Arc<Art>>; 2]>>,
     /// Drawn through wgpu, whose state lives with the renderer (`gl` stays empty).
     wgpu: bool,
 }
 
 impl Background {
-    pub fn new_wgpu(_rs: &eframe::egui_wgpu::RenderState) -> Self { Self { gl: Default::default(), pending: Default::default(), live: Default::default(), wgpu: false } }
+    pub fn new_wgpu(_rs: &eframe::egui_wgpu::RenderState) -> Self { Self { gl: Default::default(), pending: Default::default(), live: Default::default(), last_arts: Default::default(), wgpu: false } }
 
     pub fn new(gl: &glow::Context) -> anyhow::Result<Self> {
+        let g = Self::make_gl(gl)?;
+        let idle = Arc::new(crate::art::idle());
+        unsafe {
+            for t in g.tex {
+                upload(gl, t, &idle);
+            }
+        }
+        Ok(Self {
+            gl: Arc::new(Mutex::new(Some(g))),
+            pending: Default::default(),
+            live: Default::default(),
+            last_arts: Arc::new(Mutex::new([Some(idle.clone()), Some(idle)])),
+            wgpu: false,
+        })
+    }
+
+    fn make_gl(gl: &glow::Context) -> anyhow::Result<Gl> {
         let version = eframe::egui_glow::ShaderVersion::get(gl);
         let header = format!(
             "{}\n#define NEW_SHADER_INTERFACE {}\n#define GRID {GRID}\n{}\n",
@@ -378,18 +397,7 @@ impl Background {
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &index_bytes, glow::STATIC_DRAW);
             gl.bind_vertex_array(previous_vao);
             let loc = UNIFORMS.map(|n| gl.get_uniform_location(program, n));
-            let this = Self {
-                gl: Arc::new(Mutex::new(Some(Gl { program, vao, indices, tex, cur: 0, loc }))),
-                pending: Default::default(),
-                live: Default::default(),
-                wgpu: false,
-            };
-            // Both slots start with the idle backdrop.
-            let idle = crate::art::idle();
-            for t in tex {
-                upload(gl, t, &idle);
-            }
-            Ok(this)
+            Ok(Gl { gl_gen: eframe::gl_generation(), program, vao, indices, tex, cur: 0, loc })
         }
     }
 
@@ -405,19 +413,44 @@ impl Background {
 
     pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, p: Params) {
         if self.wgpu { return; }
-        let (gl_state, pending, live) = (self.gl.clone(), self.pending.clone(), self.live.clone());
+        let (gl_state, pending, live, last_arts) = (self.gl.clone(), self.pending.clone(), self.live.clone(), self.last_arts.clone());
         let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
             let gl = painter.gl();
             let mut guard = gl_state.lock().unwrap();
+            let cur_gen = eframe::gl_generation();
+            if let Some(old_cur) = guard.as_ref().and_then(|s| (s.gl_gen != cur_gen).then_some(s.cur)) {
+                match Self::make_gl(gl) {
+                    Ok(mut new_s) => {
+                        new_s.cur = old_cur;
+                        unsafe {
+                            let arts = last_arts.lock().unwrap();
+                            for slot in 0..2 {
+                                if let Some(ref art) = arts[slot] {
+                                    upload(gl, new_s.tex[slot], art);
+                                }
+                            }
+                        }
+                        *guard = Some(new_s);
+                    }
+                    Err(e) => {
+                        log::warn!("background shader rebuild failed: {e:#}");
+                        return;
+                    }
+                }
+            }
             let Some(s) = guard.as_mut() else { return };
             unsafe {
                 if let Some(art) = pending.lock().unwrap().take() {
                     // New art goes into the other slot; the app animates `blend` 0→1.
                     s.cur ^= 1;
+                    let art = Arc::new(art);
                     upload(gl, s.tex[s.cur], &art);
+                    last_arts.lock().unwrap()[s.cur] = Some(art);
                 }
                 if let Some(art) = live.lock().unwrap().take() {
+                    let art = Arc::new(art);
                     upload(gl, s.tex[s.cur], &art);
+                    last_arts.lock().unwrap()[s.cur] = Some(art);
                 }
                 gl.use_program(Some(s.program));
                 gl.bind_vertex_array(Some(s.vao));
@@ -602,6 +635,7 @@ struct GlassProgram {
 }
 
 struct GlassGl {
+    gl_gen: u64,
     down: GlassProgram,
     up: GlassProgram,
     show: GlassProgram,
@@ -709,7 +743,7 @@ fn make_glass(gl: &glow::Context) -> anyhow::Result<GlassGl> {
             }
             tex.push(t);
         }
-        Ok(GlassGl { down, up, show, show_loc, vao, fbo, tex: tex.try_into().map_err(|_| anyhow::anyhow!("textures"))?, size: [0, 0] })
+        Ok(GlassGl { gl_gen: eframe::gl_generation(), down, up, show, show_loc, vao, fbo, tex: tex.try_into().map_err(|_| anyhow::anyhow!("textures"))?, size: [0, 0] })
     }
 }
 
@@ -738,6 +772,17 @@ fn frost_with(painter: &egui::Painter, rect: egui::Rect, f: Frost, bright: f32, 
         let gl = painter.gl();
         let Some(lock) = GLASS.get() else { return };
         let mut guard = lock.lock().unwrap();
+        let cur_gen = eframe::gl_generation();
+        if guard.as_ref().is_some_and(|g| g.gl_gen != cur_gen) {
+            match make_glass(gl) {
+                Ok(new_g) => *guard = Some(new_g),
+                Err(e) => {
+                    log::warn!("frosted glass rebuild failed: {e:#}");
+                    *guard = None;
+                    return;
+                }
+            }
+        }
         let Some(g) = guard.as_mut() else { return };
         unsafe { draw_frost(gl, g, &info, f, bright, edges) };
     });

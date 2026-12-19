@@ -12,6 +12,12 @@ use sdl2::video::GLProfile;
 pub use glow;
 
 const PID_FILE: &str = "/tmp/ytm-rs.pid";
+static GL_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn gl_generation() -> u64 {
+    GL_GEN.load(Ordering::Relaxed)
+}
+
 const HIDDEN_FILE: &str = "/tmp/ytm-rs.hidden";
 const QUIT_FILE: &str = "/tmp/ytm-rs.quit";
 
@@ -227,9 +233,9 @@ fn axis_norm(v: i16) -> f32 {
 
 const OSK_ROWS: &[&[&str]] = &[
     &["1","2","3","4","5","6","7","8","9","0","SIL"],
-    &["q","w","e","r","t","y","u","i","o","p","ğ","ü"],
-    &["a","s","d","f","g","h","j","k","l","ş","İ"],
-    &["z","x","c","v","b","n","m","ö","ç","BOSLUK"],
+    &["q","w","e","r","t","y","u","i","o","p"],
+    &["a","s","d","f","g","h","j","k","l"],
+    &["z","x","c","v","b","n","m","BOSLUK"],
     &["-",".","'","ARA","KAPAT"],
 ];
 
@@ -284,16 +290,64 @@ fn draw_osk(ctx: &egui::Context, screen: egui::Vec2, cursor: egui::Pos2) {
             };
             painter.rect_filled(rect, egui::CornerRadius::same(6), bg);
             let label = match k {
-                "BOSLUK" => "BOŞLUK",
+                "BOSLUK" => "SPACE",
                 "SIL" => "⌫",
-                "ARA" => "ARA ↵",
-                "KAPAT" => "KAPAT",
+                "ARA" => "SEARCH ↵",
+                "KAPAT" => "CLOSE",
                 _ => k,
             };
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(14.0), egui::Color32::WHITE);
             x += w;
         }
     }
+}
+
+
+static LOGIN_PROMPT: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+static LOGIN_CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub fn set_login_prompt(prompt: Option<(String, String)>) {
+    if prompt.is_some() {
+        LOGIN_CANCEL.store(false, Ordering::SeqCst);
+    }
+    if let Ok(mut g) = LOGIN_PROMPT.lock() {
+        *g = prompt;
+    }
+}
+
+pub fn take_login_cancel() -> bool {
+    LOGIN_CANCEL.swap(false, Ordering::SeqCst)
+}
+
+fn has_login_prompt() -> bool {
+    LOGIN_PROMPT.lock().ok().is_some_and(|g| g.is_some())
+}
+
+fn draw_login_prompt(ctx: &egui::Context, screen: egui::Vec2) {
+    let prompt = match LOGIN_PROMPT.lock().ok().and_then(|g| g.clone()) {
+        Some(p) => p,
+        None => return,
+    };
+    let (title, url) = prompt;
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("muos_login_prompt"));
+    let painter = ctx.layer_painter(layer);
+    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, screen);
+    painter.rect_filled(full, egui::CornerRadius::ZERO, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 175));
+
+    let w = (screen.x - 48.0).min(540.0);
+    let h = 216.0;
+    let card = egui::Rect::from_center_size(full.center(), egui::vec2(w, h));
+    painter.rect_filled(card, egui::CornerRadius::same(16), egui::Color32::from_rgb(20, 20, 26));
+    painter.rect_stroke(card, egui::CornerRadius::same(16), egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 65, 85)), egui::StrokeKind::Inside);
+
+    let cx = card.center().x;
+    painter.text(egui::pos2(cx, card.top() + 34.0), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(20.0), egui::Color32::WHITE);
+    painter.text(egui::pos2(cx, card.top() + 68.0), egui::Align2::CENTER_CENTER, "Open this URL on your phone or PC browser:", egui::FontId::proportional(13.5), egui::Color32::from_rgb(190, 190, 205));
+    let url_box = egui::Rect::from_center_size(egui::pos2(cx, card.top() + 112.0), egui::vec2(w - 44.0, 44.0));
+    painter.rect_filled(url_box, egui::CornerRadius::same(10), egui::Color32::from_rgb(34, 34, 44));
+    painter.text(url_box.center(), egui::Align2::CENTER_CENTER, url, egui::FontId::proportional(22.0), egui::Color32::from_rgb(255, 90, 110));
+    painter.text(egui::pos2(cx, card.top() + 154.0), egui::Align2::CENTER_CENTER, "Select cookies.txt, or paste cURL / Cookie header to sign in.", egui::FontId::proportional(12.5), egui::Color32::from_rgb(180, 180, 195));
+    painter.text(egui::pos2(cx, card.top() + 186.0), egui::Align2::CENTER_CENTER, "[B] Cancel", egui::FontId::proportional(14.0), egui::Color32::from_rgb(235, 235, 245));
 }
 
 fn draw_cursor(ctx: &egui::Context, pos: egui::Pos2, pressed: bool) {
@@ -384,6 +438,74 @@ fn open_display(app_name: &str, vsync: bool) -> Result<Display> {
     Ok(Display { sdl, video, gc_sys, controller, _joystick: joystick, window, _gl_ctx: gl_ctx, gl, painter, events })
 }
 
+
+struct SavedTexture {
+    image: egui::ColorImage,
+    options: egui::TextureOptions,
+}
+
+fn record_texture_deltas(
+    saved: &mut std::collections::HashMap<egui::TextureId, SavedTexture>,
+    delta: &egui::TexturesDelta,
+) {
+    for (tex_id, deltas) in &delta.set {
+        for d in deltas {
+            let egui::ImageData::Color(ref img) = d.image;
+            match d.pos {
+                None => {
+                    saved.insert(
+                        *tex_id,
+                        SavedTexture {
+                            image: (**img).clone(),
+                            options: d.options,
+                        },
+                    );
+                }
+                Some([ox, oy]) => {
+                    if let Some(entry) = saved.get_mut(tex_id) {
+                        entry.options = d.options;
+                        let dst_w = entry.image.size[0];
+                        let dst_h = entry.image.size[1];
+                        let src_w = img.size[0];
+                        let src_h = img.size[1];
+                        for y in 0..src_h {
+                            let dy = oy + y;
+                            if dy >= dst_h {
+                                break;
+                            }
+                            let copy_w = src_w.min(dst_w.saturating_sub(ox));
+                            if copy_w == 0 {
+                                break;
+                            }
+                            let src_start = y * src_w;
+                            let dst_start = dy * dst_w + ox;
+                            entry.image.pixels[dst_start..dst_start + copy_w]
+                                .copy_from_slice(&img.pixels[src_start..src_start + copy_w]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for tex_id in &delta.free {
+        saved.remove(tex_id);
+    }
+}
+
+fn restore_all_textures(
+    painter: &mut ::egui_glow::Painter,
+    saved: &std::collections::HashMap<egui::TextureId, SavedTexture>,
+) {
+    for (&tex_id, entry) in saved {
+        let delta = egui::epaint::ImageDelta {
+            image: egui::ImageData::Color(std::sync::Arc::new(entry.image.clone())),
+            options: entry.options,
+            pos: None,
+        };
+        painter.set_texture(tex_id, &delta);
+    }
+}
+
 pub fn run_native(app_name: &str, options: NativeOptions, app_creator: AppCreator<'_>) -> Result<()> {
     unsafe {
         libc::signal(libc::SIGUSR1, on_sigusr1 as *const () as usize);
@@ -413,8 +535,7 @@ pub fn run_native(app_name: &str, options: NativeOptions, app_creator: AppCreato
     let mut last_save = Instant::now();
     let env_scale: Option<f32> = std::env::var("YTM_SCALE").ok().and_then(|s| s.parse().ok());
     let mut cursor = egui::pos2(380.0, 285.0);
-    let mut font_atlas = None;
-    let mut need_restore_atlas = false;
+    let mut saved_textures: std::collections::HashMap<egui::TextureId, SavedTexture> = std::collections::HashMap::new();
 
     let mut lx = 0.0f32;
     let mut ly = 0.0f32;
@@ -443,11 +564,11 @@ pub fn run_native(app_name: &str, options: NativeOptions, app_creator: AppCreato
                 eprintln!("[muos-sdl] SIGUSR1 received -> reopening UI");
                 let _ = std::fs::remove_file(HIDDEN_FILE);
                 match open_display(app_name, vsync) {
-                    Ok(d) => {
+                    Ok(mut d) => {
+                        GL_GEN.fetch_add(1, Ordering::Relaxed);
+                        restore_all_textures(&mut d.painter, &saved_textures);
                         frame.gl = Some(d.gl.clone());
                         disp = Some(d);
-                        ctx.forget_all_images();
-                        need_restore_atlas = true;
                         lx = 0.0; ly = 0.0; rx = 0.0; ry = 0.0;
                         dpad_up = false; dpad_down = false; dpad_left = false; dpad_right = false;
                         l1_held = false; r1_held = false; start_held = false; select_held = false; a_held = false;
@@ -547,6 +668,9 @@ pub fn run_native(app_name: &str, options: NativeOptions, app_creator: AppCreato
                     Button::B => {
                         if select_held {
                             want_hide = true;
+                        } else if has_login_prompt() {
+                            LOGIN_CANCEL.store(true, Ordering::SeqCst);
+                            set_login_prompt(None);
                         } else if osk_open {
                             osk_open = false;
                         } else {
@@ -665,23 +789,11 @@ pub fn run_native(app_name: &str, options: NativeOptions, app_creator: AppCreato
             if osk_open {
                 draw_osk(ui.ctx(), screen, cursor);
             }
+            draw_login_prompt(ui.ctx(), screen);
             draw_cursor(ui.ctx(), cursor, a_held);
         });
 
-        // Font atlasini yeniden acilis icin sakla (tam atlas + sonradan eklenen glifler)
-        if let Some(deltas) = full_output.textures_delta.set.get(&egui::TextureId::Managed(0)) {
-            if deltas.iter().any(|d| d.pos.is_none()) {
-                font_atlas = Some(deltas.clone());
-            } else if let Some(saved) = &mut font_atlas {
-                saved.extend(deltas.iter().cloned());
-            }
-        }
-        if need_restore_atlas {
-            if let Some(atlas) = &font_atlas {
-                full_output.textures_delta.set.entry(egui::TextureId::Managed(0)).or_insert_with(|| atlas.clone());
-            }
-            need_restore_atlas = false;
-        }
+        record_texture_deltas(&mut saved_textures, &full_output.textures_delta);
 
         let cc = app.clear_color(&ctx.global_style().visuals);
         let primitives = ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
